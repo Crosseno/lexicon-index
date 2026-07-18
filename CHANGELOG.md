@@ -1,0 +1,5 @@
+# Changelog
+
+## Unreleased
+
+- Add the V1 deterministic writer, lazy runtime reader, positional masks, common masks, posting lists, checksums, compiler adapter, tests, and benchmarks.
