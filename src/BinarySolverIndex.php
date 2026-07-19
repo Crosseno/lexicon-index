@@ -114,6 +114,17 @@ final class BinarySolverIndex implements SolverIndexInterface
         return $this->globalByKey[$key->coreKey->value]['id'] ?? null;
     }
 
+    /** @return list<StableAnswerKey> Exact global ordinal-space order. */
+    public function answerKeysByOrdinal(): array
+    {
+        $version = new StableKeyAlgorithmVersion($this->metadata->stableKeyAlgorithmMajor);
+
+        return array_map(
+            static fn(string $key): StableAnswerKey => new StableAnswerKey(new AnswerKey($key), $version),
+            $this->keysByGlobalId,
+        );
+    }
+
     public function locationForGlobalId(int $globalId): ?BucketLocation
     {
         $key = $this->keysByGlobalId[$globalId] ?? null;
