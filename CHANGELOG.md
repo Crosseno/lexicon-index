@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.1.2 - 2026-12-30
+
+- Use bounded top-k heap selection when ordering candidate bucket records in `BinarySolverIndex`.
 
 ## 0.1.0 - 2026-07-26
 

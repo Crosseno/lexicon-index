@@ -149,14 +149,19 @@ final class BinarySolverIndex implements SolverIndexInterface
         }
         $matches = $matches->intersect($this->constraintMask($bucket, $query->constraints));
 
+        $matchingOrdinals = $matches->ordinals();
+        $total = \count($matchingOrdinals);
+        if ($total === 0 || $query->maximumResults === 0) {
+            return new CandidateSet([], $total);
+        }
+
+        $selectedOrdinals = $this->selectTopOrdinals($bucket, $matchingOrdinals, $query->ordering, $query->maximumResults);
         $records = [];
-        foreach ($matches->ordinals() as $ordinal) {
+        foreach ($selectedOrdinals as $ordinal) {
             $records[] = $this->materialize($bucket->records[$ordinal]);
         }
-        usort($records, static fn(AnswerRecord $left, AnswerRecord $right): int => self::compare($left, $right, $query->ordering));
-        $total = \count($records);
 
-        return new CandidateSet(\array_slice($records, 0, $query->maximumResults), $total);
+        return new CandidateSet($records, $total);
     }
 
     /** @return array{int, int, int, int, int, int} */
@@ -470,34 +475,98 @@ final class BinarySolverIndex implements SolverIndexInterface
         );
     }
 
-    private static function compare(AnswerRecord $left, AnswerRecord $right, CandidateOrdering $ordering): int
+    /**
+     * @param list<int> $ordinals
+     * @return list<int>
+     */
+    private function selectTopOrdinals(LoadedBucket $bucket, array $ordinals, CandidateOrdering $ordering, int $limit): array
+    {
+        $records = $bucket->records;
+        $total = \count($ordinals);
+
+        if ($limit >= $total || $limit * 2 >= $total) {
+            usort(
+                $ordinals,
+                static fn(int $left, int $right): int => self::compareBucketRecords($records[$left], $records[$right], $ordering),
+            );
+
+            return $limit >= $total ? $ordinals : \array_slice($ordinals, 0, $limit);
+        }
+
+        // Maintain a bounded max-heap of size $limit where index 0 is the worst of the top-K.
+        /** @var list<int> $heap */
+        $heap = \array_slice($ordinals, 0, $limit);
+        for ($i = intdiv($limit, 2) - 1; $i >= 0; --$i) {
+            self::siftDownWorst($heap, $i, $limit, $records, $ordering);
+        }
+
+        for ($i = $limit; $i < $total; ++$i) {
+            $candidate = $ordinals[$i];
+            if (self::compareBucketRecords($records[$candidate], $records[$heap[0]], $ordering) < 0) {
+                $heap[0] = $candidate;
+                self::siftDownWorst($heap, 0, $limit, $records, $ordering);
+            }
+        }
+
+        usort(
+            $heap,
+            static fn(int $left, int $right): int => self::compareBucketRecords($records[$left], $records[$right], $ordering),
+        );
+
+        return $heap;
+    }
+
+    /**
+     * @param array<int, int> $heap
+     * @param list<BucketRecord> $records
+     */
+    private static function siftDownWorst(array &$heap, int $index, int $size, array $records, CandidateOrdering $ordering): void
+    {
+        while (true) {
+            $left = ($index * 2) + 1;
+            $right = $left + 1;
+            $worst = $index;
+
+            if ($left < $size && self::compareBucketRecords($records[$heap[$left]], $records[$heap[$worst]], $ordering) > 0) {
+                $worst = $left;
+            }
+            if ($right < $size && self::compareBucketRecords($records[$heap[$right]], $records[$heap[$worst]], $ordering) > 0) {
+                $worst = $right;
+            }
+            if ($worst === $index) {
+                return;
+            }
+
+            $swap = $heap[$index];
+            $heap[$index] = $heap[$worst];
+            $heap[$worst] = $swap;
+            $index = $worst;
+        }
+    }
+
+    private static function compareBucketRecords(BucketRecord $left, BucketRecord $right, CandidateOrdering $ordering): int
     {
         if ($ordering === CandidateOrdering::RankDescending) {
-            $comparison = $right->profile->rank <=> $left->profile->rank;
+            $comparison = $right->rank <=> $left->rank;
             if ($comparison !== 0) {
                 return $comparison;
             }
-            $comparison = self::difficultyValue($left) <=> self::difficultyValue($right);
+            $comparison = ($left->difficulty ?? 101) <=> ($right->difficulty ?? 101);
             if ($comparison !== 0) {
                 return $comparison;
             }
         } elseif ($ordering === CandidateOrdering::DifficultyAscending) {
-            $comparison = self::difficultyValue($left) <=> self::difficultyValue($right);
+            $comparison = ($left->difficulty ?? 101) <=> ($right->difficulty ?? 101);
             if ($comparison !== 0) {
                 return $comparison;
             }
-            $comparison = $right->profile->rank <=> $left->profile->rank;
+            $comparison = $right->rank <=> $left->rank;
             if ($comparison !== 0) {
                 return $comparison;
             }
         }
 
-        return $left->key->coreKey->value <=> $right->key->coreKey->value;
-    }
-
-    private static function difficultyValue(AnswerRecord $record): int
-    {
-        return $record->profile->difficulty === null ? 101 : $record->profile->difficulty->value;
+        return $left->key <=> $right->key;
     }
 
     private function readAt(int $offset, int $length): string
